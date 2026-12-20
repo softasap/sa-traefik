@@ -97,3 +97,35 @@
     - name: Apply role under test
       ansible.builtin.include_role:
         name: "{{ role_under_test }}"
+
+    # --- Acceptance: independent PHP portals via traefik-public ----------
+    # Mirrors the p4x-boxes shape: standalone compose services per PHP
+    # version on the external traefik-public network only, distinct Host()
+    # domains (covered by the *.fiks.im wildcard).
+    - name: Acceptance | Place php portal compose + info.php
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: /tmp/acceptance/
+        mode: "0644"
+      become: true
+      loop:
+        - php-portals.yml
+        - info.php
+
+    - name: Acceptance | Start php portals
+      ansible.builtin.command:
+        cmd: docker compose -f php-portals.yml --project-name acceptance up -d --wait
+        chdir: /tmp/acceptance
+      register: acceptance_portals_up
+      # `up` prints Started/Created/Recreated/Pulled only when it acts; a
+      # steady stack reporting running containers must not count as changed.
+      changed_when: >-
+        'Started' in acceptance_portals_up.stdout or
+        'Created' in acceptance_portals_up.stdout or
+        'Recreated' in acceptance_portals_up.stdout or
+        'Pulled' in acceptance_portals_up.stdout or
+        'Started' in acceptance_portals_up.stderr or
+        'Created' in acceptance_portals_up.stderr or
+        'Recreated' in acceptance_portals_up.stderr or
+        'Pulled' in acceptance_portals_up.stderr
+      become: true

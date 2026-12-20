@@ -189,3 +189,101 @@
     - name: Verify | Show routed whoami response
       ansible.builtin.debug:
         msg: "{{ traefik_route_https.content }}"
+
+    # --- Acceptance: independent PHP portals on different domains -------
+    # Each portal domain must serve the PHP version of ITS portal (routing
+    # + independence) over http and https; portals are reachable only via
+    # the traefik-public network membership.
+
+    - name: Verify | PHP portal containers are running
+      ansible.builtin.command: docker ps --filter name=acceptance-php
+      register: php_portal_containers
+      changed_when: false
+
+    - name: Verify | Assert all php portals running
+      ansible.builtin.assert:
+        that:
+          - "'acceptance-php81' in php_portal_containers.stdout"
+          - "'acceptance-php83' in php_portal_containers.stdout"
+          - "'acceptance-php85' in php_portal_containers.stdout"
+        fail_msg: "php portal containers not all running"
+        success_msg: "php portal containers php81/php83/php85 running"
+
+    - name: Verify | Inspect traefik-public network membership
+      ansible.builtin.command: docker network inspect traefik-public
+      register: traefik_public_net
+      changed_when: false
+
+    - name: Verify | Assert php portals are attached to traefik-public
+      ansible.builtin.assert:
+        that:
+          - "'acceptance-php81' in traefik_public_net.stdout"
+          - "'acceptance-php83' in traefik_public_net.stdout"
+          - "'acceptance-php85' in traefik_public_net.stdout"
+        fail_msg: "php portals are not members of the traefik-public network"
+        success_msg: "php portals exposed via the traefik-public network"
+
+    - name: Verify | Fetch info.php through traefik per portal (http)
+      ansible.builtin.uri:
+        url: http://127.0.0.1/info.php
+        headers:
+          Host: "{{ item.host }}"
+        return_content: true
+      register: php_portals_http
+      retries: 15
+      delay: 5
+      until: php_portals_http.status == 200
+      loop:
+        - { host: php81.fiks.im, version: "8.1." }
+        - { host: php83.fiks.im, version: "8.3." }
+        - { host: php85.fiks.im, version: "8.5." }
+      loop_control:
+        label: "{{ item.host }}"
+
+    - name: Verify | Assert each portal serves its own PHP version (http)
+      ansible.builtin.assert:
+        that:
+          - item.status == 200
+          - "'PHP_VERSION=' ~ item.item.version in item.content"
+          - "'PHP_SAPI=' in item.content"
+        fail_msg: "{{ item.item.host }} did not serve PHP {{ item.item.version }}: {{ item.content | default('') | truncate(200) }}"
+        success_msg: "{{ item.item.host }} serves PHP {{ item.item.version }} over http"
+      loop: "{{ php_portals_http.results }}"
+      loop_control:
+        label: "{{ item.item.host }}"
+
+    - name: Verify | Fetch info.php through traefik per portal (https)
+      ansible.builtin.uri:
+        url: https://127.0.0.1/info.php
+        headers:
+          Host: "{{ item.host }}"
+        validate_certs: false
+        return_content: true
+      register: php_portals_https
+      retries: 15
+      delay: 5
+      until: php_portals_https.status == 200
+      loop:
+        - { host: php81.fiks.im, version: "8.1." }
+        - { host: php83.fiks.im, version: "8.3." }
+        - { host: php85.fiks.im, version: "8.5." }
+      loop_control:
+        label: "{{ item.host }}"
+
+    - name: Verify | Assert each portal serves its own PHP version (https)
+      ansible.builtin.assert:
+        that:
+          - item.status == 200
+          - "'PHP_VERSION=' ~ item.item.version in item.content"
+        fail_msg: "{{ item.item.host }} did not serve PHP {{ item.item.version }} over https: {{ item.content | default('') | truncate(200) }}"
+        success_msg: "{{ item.item.host }} serves PHP {{ item.item.version }} over https"
+      loop: "{{ php_portals_https.results }}"
+      loop_control:
+        label: "{{ item.item.host }}"
+
+    - name: Verify | Show php portal identities
+      ansible.builtin.debug:
+        msg: "{{ item.item.host }} -> {{ item.content }}"
+      loop: "{{ php_portals_https.results }}"
+      loop_control:
+        label: "{{ item.item.host }}"

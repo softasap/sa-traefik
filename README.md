@@ -65,6 +65,9 @@ using the fiks.im wildcard certificates retrieved from the latest
 [Voronenko/fiks.im release](https://github.com/Voronenko/fiks.im/releases):
 stack containers running, `/ping` and the API alive, whoami routed over
 http AND https, and the served certificate asserted to be the wildcard.
+It also spins up independent PHP portals (php 8.1/8.3/8.5, p4x-boxes shape)
+on the `traefik-public` network and asserts each `info.php` serves its own
+PHP version on its own domain over http and https.
 A docker-based molecule scenario (install-only) runs in CI.
 
 ```bash
