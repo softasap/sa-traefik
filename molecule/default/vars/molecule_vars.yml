@@ -1,0 +1,10 @@
+---
+# Traefik test-scenario overrides: the FIXED-CERTIFICATE form. The fiks.im
+# wildcard (SANs: fiks.im, *.fiks.im) is downloaded from the GitHub release
+# in converge; the Let's Encrypt form needs a public domain and is covered
+# by config rendering only. Paths are container-side (traefik_certs/ is
+# mounted at /etc/traefik/certs).
+traefik_domain: fiks.im
+traefik_use_letsencrypt: false
+traefik_default_cert_fullchain: /etc/traefik/certs/fiksim_fullchain.pem
+traefik_default_cert_key: /etc/traefik/certs/fiksim_privkey.pem

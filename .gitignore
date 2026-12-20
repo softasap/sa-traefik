@@ -21,3 +21,9 @@ roles/**/.ansible-lint
 *.tar.gz
 *.tgz
 .venv
+.ai-files/
+.agents/
+.codegraph/
+.commandcode/
+.cache
+.ansible/

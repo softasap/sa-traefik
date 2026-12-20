@@ -1,172 +1,122 @@
 ---
+- name: Traefik | Deploy directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  loop:
+    - "{{ traefik_install_dir }}"
+    - "{{ traefik_install_dir }}/traefik_conf"
+    - "{{ traefik_install_dir }}/traefik_certs"
+  tags:
+    - traefik
+    - create
 
-  - name: Traefik | Check installed
-    shell: test -x {{ traefik_bin_path }}
-    register: traefik_exists
-    changed_when: False
-    ignore_errors: true
-    tags:
-      - statping
-      - skip_ansible_lint
+- name: Traefik | Check public docker network
+  ansible.builtin.command: docker network inspect {{ traefik_public_network }}
+  register: traefik_network_check
+  changed_when: false
+  failed_when: false
+  become: true
+  when: docker_test is not defined
 
+- name: Traefik | Create public docker network
+  ansible.builtin.command: docker network create {{ traefik_public_network }}
+  become: true
+  # guarded by the inspect task above — only runs when the network is absent
+  changed_when: true
+  when: docker_test is not defined and traefik_network_check.rc != 0
 
-  - name: Traefik | Configure directories
-    file: path="{{ item }}" state=directory
-    with_items:
-      - "{{ traefik_install_dir }}"
-      - "{{ traefik_install_dir }}/conf.d"
-    become: yes
-    tags:
-      - traefik
-      - create
-      - update
+- name: Traefik | Ensure acme.json exists (Let's Encrypt store, 0600 required)
+  # copy + force:false = create-if-missing, never touch afterwards (file
+  # state:file cannot create, touch would always report changed).
+  ansible.builtin.copy:
+    dest: "{{ traefik_install_dir }}/traefik_certs/acme.json"
+    content: ""
+    owner: root
+    group: root
+    mode: "0600"
+    force: false
+  become: true
 
-  - name: Detect traefik version - is first
-    set_fact:
-      traefik_family: 1
-    when: traefik_version is version_compare('2', '<')
+- name: Traefik | Configure static traefik.yml
+  ansible.builtin.template:
+    src: "traefik.yml.j2"
+    dest: "{{ traefik_install_dir }}/traefik_conf/traefik.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Traefik | Restart stack
+  tags:
+    - traefik
+    - create
 
-  - name: Detect traefik version - is second or above
-    set_fact:
-      traefik_family: 2
-    when: traefik_version is version_compare('2', '>=')
+- name: Traefik | Configure fixed certificates (dynamic)
+  ansible.builtin.template:
+    src: "certificates.yml.j2"
+    dest: "{{ traefik_install_dir }}/traefik_conf/certificates.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Traefik | Restart stack
+  when: traefik_default_cert_fullchain | length > 0
+  tags:
+    - traefik
+    - create
 
-  - name: Traefik | Configure wildcard conf.d/*.toml configuration
-    template:
-      src: "{{ role_dir }}/templates/traefik{{ traefik_family }}.toml.j2"
-      dest: "{{ traefik_install_dir }}/traefik.toml"
-      owner: root
-      group: root
-      mode: 0644
-    become: yes
-    tags:
-      - traefik
-      - create
+- name: Traefik | Configure compose stack
+  ansible.builtin.template:
+    src: "compose.yml.j2"
+    dest: "{{ traefik_install_dir }}/compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Traefik | Restart stack
+  tags:
+    - traefik
+    - create
 
-  - name: Traefik | Configure systemd startup (normal)
-    template:
-      src: "{{ role_dir }}/templates/systemd/traefik.service.j2"
-      dest: "/etc/systemd/system/traefik.service"
-      owner: root
-      group: root
-      mode: 0644
-    when: not option_confd_fallback
-    become: yes
-    tags:
-      - traefik
-      - create
+- name: Traefik | Deploy operator tooling (Makefile, fiksim, traefikctl)
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ traefik_install_dir }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  become: true
+  loop:
+    - { src: Makefile, dest: Makefile, mode: "0644" }
+    - { src: fiksim, dest: fiksim, mode: "0755" }
+    - { src: traefikctl.py, dest: traefikctl.py, mode: "0755" }
+  tags:
+    - traefik
+    - create
 
-  - name: Traefik | Template compile confd script (confd fallback)
-    template:
-      src: "{{ role_dir }}/templates/traefik_compile_confd.sh.j2"
-      dest: "{{ traefik_install_dir }}/traefik_compile_confd.sh"
-      owner: root
-      group: root
-      mode: "u=rwx,g=rx,o=rx"
-    when: option_confd_fallback
-    become: yes
-    tags:
-      - traefik
-      - create
-
-  - name: Traefik | Configure default entry points
-    template:
-      src: "templates/entrypoints{{ traefik_family }}.toml.j2"
-      dest: "{{ traefik_install_dir }}/conf.d/entrypoints.toml"
-      owner: root
-      group: root
-      mode: 0644
-    become: yes
-    notify: restart-traefik
-    when: option_traefik_conf_defaultentrypoints
-    tags:
-      - traefik
-      - create
-
-  - name: Traefik | Configure web administration backend
-    template:
-      src: "templates/web_backend{{ traefik_family }}.toml.j2"
-      dest: "{{ traefik_install_dir }}/conf.d/web_backend.toml"
-      owner: root
-      group: root
-      mode: 0644
-    become: yes
-    when: option_traefik_conf_webbackend
-    notify: restart-traefik
-    tags:
-      - traefik
-      - create
-
-  - name: Traefik | Configure docker link
-    template:
-      src: "templates/docker{{ traefik_family }}.toml.j2"
-      dest: "{{ traefik_install_dir }}/conf.d/docker.toml"
-      owner: root
-      group: root
-      mode: 0644
-    become: yes
-    notify: restart-traefik
-    when: option_traefik_conf_docker
-    tags:
-      - traefik
-      - create
-
-  - name: Traefik | Configure docker link
-    template:
-      src: "templates/acme{{ traefik_family }}.toml.j2"
-      dest: "{{ traefik_install_dir }}/conf.d/acme.toml"
-      owner: root
-      group: root
-      mode: 0644
-    become: yes
-    notify: restart-traefik
-    when: option_traefik_conf_webacme
-    tags:
-      - traefik
-      - create
-
-  - name: Traefik | Configure systemd startup (confd fallback)
-    template:
-      src: "{{ role_dir }}/templates/systemd/traefik_confd.service.j2"
-      dest: "/etc/systemd/system/traefik.service"
-      owner: root
-      group: root
-      mode: 0644
-    when: option_confd_fallback
-    become: yes
-    tags:
-      - traefik
-      - create
-
-
-  - name: Traefik | Ensure service is stopped for idempotency update
-    service: name="traefik" state="stopped"
-    when: docker_test is not defined and traefik_exists is failed
-    become: yes
-    tags:
-      - traefik
-      - update
-
-  - name: Traefik | Download Traefik binary
-    get_url: url="{{ traefik_distribution_url }}" dest="{{ traefik_bin_path }}" owner="root" group="root" mode="0755" force="yes"
-    become: yes
-    register: new_traefik_binary_downloaded
-    when: traefik_exists is failed
-    tags:
-      - traefik
-      - create
-      - update
-
-  - name: Traefik | Ensure traefik service is enabled and started
-    systemd:
-      name: "traefik"
-      state: started
-      daemon_reload: yes
-      enabled: yes
-    become: yes
-    when: docker_test is not defined
-    changed_when: False
-    tags:
-      - traefik
-      - create
-      - update
+- name: Traefik | Deploy stack
+  ansible.builtin.command:
+    cmd: docker compose up -d --wait --remove-orphans
+    chdir: "{{ traefik_install_dir }}"
+  register: traefik_compose_up
+  # `up` prints Started/Created/Recreated/Pulled only when it acts; a steady
+  # stack reporting running containers must not count as changed.
+  changed_when: >-
+    'Started' in traefik_compose_up.stdout or
+    'Created' in traefik_compose_up.stdout or
+    'Recreated' in traefik_compose_up.stdout or
+    'Pulled' in traefik_compose_up.stdout or
+    'Started' in traefik_compose_up.stderr or
+    'Created' in traefik_compose_up.stderr or
+    'Recreated' in traefik_compose_up.stderr or
+    'Pulled' in traefik_compose_up.stderr
+  become: true
+  when: docker_test is not defined
+  tags:
+    - traefik
+    - create
+    - update

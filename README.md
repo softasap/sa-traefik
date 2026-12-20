@@ -1,129 +1,77 @@
 sa-traefik
 ===========
-[![Build Status](https://travis-ci.org/softasap/sa-traefik.svg?branch=master)](https://travis-ci.org/softasap/sa-traefik)
 
-Note: play relies on changes to be introduced in traefik since 1.4.0 ;
-Previous traefik versions are supported via `option_confd_fallback` option
+Deploys a [traefik](https://traefik.io) v2/v3 reverse-proxy stack as docker
+compose services, reproducing the de-facto `traefik-apps` deployment layout:
 
-Example of use: check box-example
+```
+{{ traefik_install_dir }}            # /opt/traefik by default
+├── compose.yml                      # traefik + whoami + dockhand services
+├── Makefile                         # up/down/restart/logs/update-certs
+├── fiksim                           # CLI: map fqdn -> host.docker.internal:<port>
+├── traefikctl.py                    # CLI: inspect routers/backends via the API
+├── traefik_conf/                    # watched by the file provider
+│   ├── traefik.yml                  # static config (entrypoints, providers, resolvers)
+│   └── certificates.yml             # fixed-certificate TLS form (when configured)
+└── traefik_certs/                   # acme.json (0600) + fixed certificates
+```
 
-Simple:
+Only containers attached to the `traefik-public` docker network are served
+(public/private isolation). The file provider watches `traefik_conf/`, so
+dynamic config dropped there (e.g. via `fiksim add fqdn port`) hot-reloads
+without a restart.
+
+Supported platforms: Ubuntu (jammy, noble), Debian (bookworm, trixie).
+
+## TLS forms
+
+The role provisions traefik in both forms:
+
+1. **Let's Encrypt** — `traefik_use_letsencrypt: true` renders the `le`
+   certificatesResolver (httpChallenge on the web entrypoint) and companion
+   routers gain `tls.certresolver=le`:
 
 ```YAML
-
-...
-
 roles:
-
-     - {
-         role: "sa-traefik",
-         option_confd_fallback: true
-       }
-
+  - role: softasap.sa_traefik
+    vars:
+      traefik_use_letsencrypt: true
+      traefik_acme_email: admin@example.org
+      traefik_domain: example.org
 ```
 
-
-Advanced:
-
+2. **Fixed certificates** — point the default certificate at files inside
+   `traefik_certs/` (mounted at `/etc/traefik/certs` in the container):
 
 ```YAML
-
-
-     - {
-         role: "sa-traefik",
-         option_confd_fallback: true
-
-         traefik_install_dir: /opt/traefik,
-         traefik_version: "1.4.0-rc1",
-        
-         option_traefik_conf_docker: true,
-         option_traefik_conf_defaultentrypoints: true,
-         option_traefik_conf_webbackend: true,
-
-         traefik_settings:
-           - {
-             name: "logLevel",
-             value: "DEBUG"
-             }
-           - {
-             name: "traefikLogsFile",
-             value: "/var/log/traefik.log"
-             },
-
-         traefik_extra_settings: []
-
-       }
-
+roles:
+  - role: softasap.sa_traefik
+    vars:
+      traefik_domain: fiks.im
+      traefik_default_cert_fullchain: /etc/traefik/certs/fiksim_fullchain.pem
+      traefik_default_cert_key: /etc/traefik/certs/fiksim_privkey.pem
 ```
 
-Usage notes
------------
+Additional SNI certificates: `traefik_extra_certificates` list of
+`{ cert, key }`. The two forms compose: a resolver for public domains and
+a fixed wildcard as the default certificate for the rest.
 
-In difference from other `traefik` roles, using "naked" setup, you will not get UI.
+## Testing
 
-Instead, we expect, that your server specific configuration will be placed into conf.d/ folder
-on a later stages.
+QEMU/libvirt molecule matrix (ubuntu2404, debian13) with docker installed via
+[softasap.sa_docker](https://galaxy.ansible.com/ui/standalone/roles/softasap/sa_docker/).
+The verify step proves the deployment works in the fixed-certificate form
+using the fiks.im wildcard certificates retrieved from the latest
+[Voronenko/fiks.im release](https://github.com/Voronenko/fiks.im/releases):
+stack containers running, `/ping` and the API alive, whoami routed over
+http AND https, and the served certificate asserted to be the wildcard.
+A docker-based molecule scenario (install-only) runs in CI.
 
-files under conf.d are either supposed to be handled natively by traefik (since 1.4.0, most likely),
-or they will be merged into generated config in alphabetical order , if `option_confd_fallback` is set.
-
-Typical example of the application specific configuration play is provided below.
-
+```bash
+make molecule-libvirt          # full KVM/QEMU suite
+make molecule-libvirt-converge # converge iteration gate
+make molecule-docker           # CI-shaped docker scenario
 ```
-- name: Traefik | Configure default entry points
-  template: src="{{playbook_dir}}/templates/entrypoints.toml.j2" dest="/opt/traefik/conf.d/entrypoints.toml" owner="root" group="root" mode="0644"
-  become: yes
-  tags:
-    - traefik
-    - create
-
-- name: Traefik | Configure web administration backend
-  template: src="{{playbook_dir}}/templates/web_backend.toml.j2" dest="/opt/traefik/conf.d/web_backend.toml" owner="root" group="root" mode="0644"
-  become: yes
-  tags:
-    - traefik
-    - create
-
-- name: Traefik | Configure docker link
-  template: src="{{playbook_dir}}/templates/docker.toml.j2" dest="/opt/traefik/conf.d/docker.toml" owner="root" group="root" mode="0644"
-  become: yes
-  tags:
-    - traefik
-    - create
-
-
-- name: Traefik | Restart if watching is not activated
-  service: name="traefik" state="restarted" enabled="yes"
-  become: yes
-  tags:
-    - traefik
-    - create
-```
-
-
-Usage with ansible galaxy workflow
-----------------------------------
-
-If you installed the sa-traefik  role using the command
-
-
-`
-   ansible-galaxy install softasap.sa-traefik
-`
-
-the role will be available in the folder library/sa-traefik
-
-Please adjust the path accordingly.
-
-```YAML
-
-     - {
-         role: "softasap.sa-traefik"
-       }
-
-```
-
-
 
 Copyright and license
 ---------------------

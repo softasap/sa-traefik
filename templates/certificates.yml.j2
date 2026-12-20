@@ -1,0 +1,15 @@
+# Fixed certificates (dynamic config, hot-reloaded by the file provider).
+# Paths are container-side: traefik_certs/ is mounted at /etc/traefik/certs.
+tls:
+{% if traefik_extra_certificates | length > 0 %}
+  certificates:
+{% for cert in traefik_extra_certificates %}
+    - certFile: "{{ cert.cert }}"
+      keyFile: "{{ cert.key }}"
+{% endfor %}
+{% endif %}
+  stores:
+    default:
+      defaultCertificate:
+        certFile: "{{ traefik_default_cert_fullchain }}"
+        keyFile: "{{ traefik_default_cert_key }}"

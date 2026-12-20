@@ -1,0 +1,93 @@
+# Traefik compose stack — de-facto shape of the traefik-apps deployment:
+# traefik on the public network, conf/ and certs/ bind-mounted, fixed certs
+# or ACME resolver per the rendered static config.
+services:
+  traefik:
+    image: traefik:{{ traefik_version }}
+    container_name: traefik
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - {{ traefik_public_network }}
+    ports:
+      - "{{ traefik_http_port }}:{{ traefik_http_port }}"
+      - "{{ traefik_https_port }}:{{ traefik_https_port }}"
+      - "{{ traefik_dashboard_port }}:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik_conf/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik_conf:/conf
+      - ./traefik_certs:/etc/traefik/certs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider --quiet http://127.0.0.1:{{ traefik_http_port }}/ping || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    labels:
+      - "traefik.enable=true"
+
+{% if traefik_deploy_whoami %}
+  whoami:
+    image: "traefik/whoami:{{ traefik_whoami_version }}"
+    container_name: whoami
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - {{ traefik_public_network }}
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.whoami.rule=Host(`whoami.{{ traefik_domain }}`)"
+      - "traefik.http.routers.whoami.entrypoints=web"
+      - "traefik.http.routers.whoami_secure.rule=Host(`whoami.{{ traefik_domain }}`)"
+      - "traefik.http.routers.whoami_secure.entrypoints=websecure"
+      - "traefik.http.routers.whoami_secure.tls=true"
+{% if traefik_use_letsencrypt %}
+      - "traefik.http.routers.whoami_secure.tls.certresolver=le"
+{% endif %}
+      - "traefik.http.services.whoami.loadbalancer.server.port=80"
+{% endif %}
+
+{% if traefik_deploy_dockhand %}
+  dockhand:
+    image: fnsys/dockhand:{{ traefik_dockhand_version }}
+    container_name: dockhand
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - {{ traefik_public_network }}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - dockhand_data:/app/data
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.dockhand.loadbalancer.server.port=3000"
+      - "traefik.http.routers.dockhand.rule=Host(`docker.{{ traefik_domain }}`)"
+      - "traefik.http.routers.dockhand.entrypoints=web"
+      - "traefik.http.routers.dockhand_secure.rule=Host(`docker.{{ traefik_domain }}`)"
+      - "traefik.http.routers.dockhand_secure.entrypoints=websecure"
+      - "traefik.http.routers.dockhand_secure.tls=true"
+{% if traefik_use_letsencrypt %}
+      - "traefik.http.routers.dockhand_secure.tls.certresolver=le"
+{% endif %}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+{% endif %}
+
+{% if traefik_deploy_dockhand %}
+volumes:
+  dockhand_data:
+{% endif %}
+
+networks:
+  {{ traefik_public_network }}:
+    external: true
