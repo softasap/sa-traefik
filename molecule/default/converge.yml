@@ -1,16 +1,131 @@
 ---
+# RULE: no play-level become. The role must never inherit global root —
+# role tasks declare become: true individually where they need it.
+# Pre-tasks needing root (apt cache refresh, sa_docker, cert download)
+# carry their own become: true, which is NOT inherited by include_role.
 - name: Converge
   hosts: all
 
   pre_tasks:
-    - debug: msg="Pre tasks section for {{ansible_host}}"
+    - name: Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
 
-    - set_fact:
+    - name: Pre tasks debug
+      ansible.builtin.debug:
+        msg: "Pre tasks section for {{ ansible_host }}"
+
+    - name: Set default facts
+      ansible.builtin.set_fact:
         remote_ip_address: "{{ ansible_host }}"
 
-    - include_vars: "playbook_vars.yml"
+    - name: Include acceptance vars
+      ansible.builtin.include_vars:
+        file: "vars/molecule_vars.yml"
 
-  roles:
-     - {
-        role: "sa-traefik"
-       }
+    - name: Wait for cloud-init to settle on freshly created boxes
+      ansible.builtin.shell: timeout 300 cloud-init status --wait || true
+      changed_when: false
+      failed_when: false
+
+    # cloud images ship months-old apt lists — refresh before the role
+    # and sa_docker install anything. cache_valid_time keeps idempotence
+    # green; retries ride out unattended-upgrades holding the dpkg lock.
+    - name: Refresh apt package lists
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 86400
+      become: true
+      retries: 5
+      delay: 30
+      register: apt_refresh
+      until: apt_refresh is not failed
+      when: ansible_pkg_mgr == 'apt'
+
+    # Docker is the deployment platform for the traefik stack — installed
+    # with the softasap.sa_docker role, resolved via the parent-dir roles
+    # path molecule injects (../sa-docker), Debian family only.
+    - name: Acceptance | Install docker (softasap.sa_docker)
+      ansible.builtin.include_role:
+        name: softasap.sa_docker
+
+    - name: Acceptance | Wait for docker daemon
+      ansible.builtin.command: docker info
+      register: docker_ready
+      until: docker_ready.rc == 0
+      retries: 12
+      delay: 5
+      changed_when: false
+      # root talks to the socket directly — the vagrant user is not in the
+      # docker group until a new login session.
+      become: true
+
+    # --- Live acceptance: fixed-certificate form -------------------------
+    # fiks.im wildcard certificates from the latest GitHub release; the
+    # Let's Encrypt form needs a public domain and stays untested here.
+    # Paths must exist before the role renders certificates.yml and
+    # brings the stack up — /opt/traefik is the role's default layout.
+    - name: Acceptance | Create certificate directory
+      ansible.builtin.file:
+        path: /opt/traefik/traefik_certs
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+
+    - name: Acceptance | Query latest fiks.im certificate release
+      ansible.builtin.uri:
+        url: https://api.github.com/repos/Voronenko/fiks.im/releases/latest
+        return_content: true
+      register: fiks_release
+
+    - name: Acceptance | Download fiks.im wildcard certificates
+      ansible.builtin.get_url:
+        url: "https://github.com/Voronenko/fiks.im/releases/download/{{ fiks_release.json.tag_name }}/{{ item }}"
+        dest: "/opt/traefik/traefik_certs/{{ item }}"
+        owner: root
+        group: root
+        mode: "0600"
+      become: true
+      loop:
+        - fiksim_privkey.pem
+        - fiksim_cert.pem
+        - fiksim_fullchain.pem
+
+  tasks:
+    - name: Apply role under test
+      ansible.builtin.include_role:
+        name: "{{ role_under_test }}"
+
+    # --- Acceptance: independent PHP portals via traefik-public ----------
+    # Mirrors the p4x-boxes shape: standalone compose services per PHP
+    # version on the external traefik-public network only, distinct Host()
+    # domains (covered by the *.fiks.im wildcard).
+    - name: Acceptance | Place php portal compose + info.php
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: /tmp/acceptance/
+        mode: "0644"
+      become: true
+      loop:
+        - php-portals.yml
+        - info.php
+
+    - name: Acceptance | Start php portals
+      ansible.builtin.command:
+        cmd: docker compose -f php-portals.yml --project-name acceptance up -d --wait
+        chdir: /tmp/acceptance
+      register: acceptance_portals_up
+      # `up` prints Started/Created/Recreated/Pulled only when it acts; a
+      # steady stack reporting running containers must not count as changed.
+      changed_when: >-
+        'Started' in acceptance_portals_up.stdout or
+        'Created' in acceptance_portals_up.stdout or
+        'Recreated' in acceptance_portals_up.stdout or
+        'Pulled' in acceptance_portals_up.stdout or
+        'Started' in acceptance_portals_up.stderr or
+        'Created' in acceptance_portals_up.stderr or
+        'Recreated' in acceptance_portals_up.stderr or
+        'Pulled' in acceptance_portals_up.stderr
+      become: true

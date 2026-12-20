@@ -1,0 +1,56 @@
+# Traefik static configuration (v2/v3 syntax). Mounted read-only into the
+# container at /etc/traefik/traefik.yml (default discovery path).
+api:
+  dashboard: true
+  insecure: true
+
+entryPoints:
+  web:
+    address: ":{{ traefik_http_port }}"
+  websecure:
+    address: ":{{ traefik_https_port }}"
+
+providers:
+  docker:
+    endpoint: "unix:///var/run/docker.sock"
+    exposedByDefault: false
+    network: {{ traefik_public_network }}
+    watch: true
+  file:
+    directory: /conf/
+    watch: true
+
+ping:
+  entryPoint: "web"
+
+log:
+  level: "{{ traefik_log_level }}"
+
+{% if traefik_enable_access_log %}
+accessLog: {}
+{% endif %}
+
+{% if traefik_enable_metrics %}
+metrics:
+  prometheus: {}
+{% endif %}
+
+{% if traefik_version | regex_replace('^v', '') is version_compare('3', '>=') %}
+# v3 defaults to v3 rule syntax; keep the v2 default rule syntax the
+# de-facto deployments (and v2.x) use.
+core:
+  defaultRuleSyntax: v2
+{% endif %}
+
+{% if traefik_use_letsencrypt %}
+certificatesResolvers:
+  le:
+    acme:
+      email: "{{ traefik_acme_email }}"
+      storage: "/etc/traefik/certs/acme.json"
+{% if traefik_acme_staging %}
+      caServer: "https://acme-staging-v02.api.letsencrypt.org/directory"
+{% endif %}
+      httpChallenge:
+        entryPoint: "web"
+{% endif %}

@@ -1,0 +1,62 @@
+# Independent PHP portal acceptance targets (p4x-boxes shape): each portal
+# is a standalone compose service with its own PHP version, exposed ONLY
+# through the external traefik-public network on a distinct Host() domain
+# (covered by the *.fiks.im wildcard). A portal is reachable iff it joins
+# traefik-public and carries traefik labels — same contract the role's
+# companion services and the p4x boxes rely on.
+services:
+
+  php81:
+    image: php:8.1-apache
+    container_name: acceptance-php81
+    restart: unless-stopped
+    networks:
+      - traefik-public
+    volumes:
+      - ./info.php:/var/www/html/info.php:ro
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.acceptance-php81.rule=Host(`php81.fiks.im`)"
+      - "traefik.http.routers.acceptance-php81.entrypoints=web"
+      - "traefik.http.routers.acceptance-php81-secure.rule=Host(`php81.fiks.im`)"
+      - "traefik.http.routers.acceptance-php81-secure.entrypoints=websecure"
+      - "traefik.http.routers.acceptance-php81-secure.tls=true"
+      - "traefik.http.services.acceptance-php81.loadbalancer.server.port=80"
+
+  php83:
+    image: php:8.3-apache
+    container_name: acceptance-php83
+    restart: unless-stopped
+    networks:
+      - traefik-public
+    volumes:
+      - ./info.php:/var/www/html/info.php:ro
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.acceptance-php83.rule=Host(`php83.fiks.im`)"
+      - "traefik.http.routers.acceptance-php83.entrypoints=web"
+      - "traefik.http.routers.acceptance-php83-secure.rule=Host(`php83.fiks.im`)"
+      - "traefik.http.routers.acceptance-php83-secure.entrypoints=websecure"
+      - "traefik.http.routers.acceptance-php83-secure.tls=true"
+      - "traefik.http.services.acceptance-php83.loadbalancer.server.port=80"
+
+  php85:
+    image: php:8.5-apache
+    container_name: acceptance-php85
+    restart: unless-stopped
+    networks:
+      - traefik-public
+    volumes:
+      - ./info.php:/var/www/html/info.php:ro
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.acceptance-php85.rule=Host(`php85.fiks.im`)"
+      - "traefik.http.routers.acceptance-php85.entrypoints=web"
+      - "traefik.http.routers.acceptance-php85-secure.rule=Host(`php85.fiks.im`)"
+      - "traefik.http.routers.acceptance-php85-secure.entrypoints=websecure"
+      - "traefik.http.routers.acceptance-php85-secure.tls=true"
+      - "traefik.http.services.acceptance-php85.loadbalancer.server.port=80"
+
+networks:
+  traefik-public:
+    external: true

@@ -1,8 +1,5 @@
 #!/bin/bash
- 
 
-brew install git
-brew install python
-pip install -U pip
-sudo -H pip install ansible
-sudo -H pip install prudentia
+sudo apt-get update
+sudo apt-get install -y python3-pip
+sudo -H pip3 install -U pip ansible

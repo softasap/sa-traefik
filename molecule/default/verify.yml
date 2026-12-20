@@ -1,0 +1,289 @@
+---
+# Verify playbook for the traefik role. Runs as part of `molecule test`
+# after converge + idempotence. Play-level become is allowed here; docker
+# commands need root (the vagrant user has no docker group membership).
+# This proves the deployment WORKS: stack containers running, version pin
+# honored, /ping and API alive, whoami routed over http AND https, and the
+# served TLS certificate is the fiks.im wildcard from the fixed-cert form.
+- name: Verify role under test
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    # Role defaults are not in scope in a standalone verify play — load
+    # them so the expected version comes from the role's single source
+    # of truth instead of a hardcoded copy.
+    - name: Verify | Load role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../defaults/main.yml"
+
+    - name: Verify | Stack containers are running
+      ansible.builtin.command:
+        cmd: docker compose ps --services --filter status=running
+        chdir: /opt/traefik
+      register: traefik_services
+      changed_when: false
+
+    - name: Verify | Show running stack services
+      ansible.builtin.debug:
+        var: traefik_services.stdout_lines
+
+    - name: Verify | Assert traefik and companions running
+      ansible.builtin.assert:
+        that:
+          - "'traefik' in traefik_services.stdout"
+          - "'whoami' in traefik_services.stdout"
+          - "'dockhand' in traefik_services.stdout"
+        fail_msg: "traefik stack services not all running: {{ traefik_services.stdout_lines }}"
+        success_msg: "traefik, whoami and dockhand containers running"
+
+    - name: Verify | Report traefik version
+      ansible.builtin.command: docker exec traefik traefik version
+      register: traefik_version_output
+      changed_when: false
+
+    - name: Verify | Show traefik version
+      ansible.builtin.debug:
+        var: traefik_version_output.stdout_lines
+
+    - name: Verify | Assert deployed version matches traefik_version
+      # the image tag carries a leading "v" (v3.6.2), the binary does not
+      # (Version: 3.6.2) — compare tag-stripped.
+      ansible.builtin.assert:
+        that:
+          - traefik_version | regex_replace('^v', '') in traefik_version_output.stdout
+        fail_msg: "deployed traefik does not report version {{ traefik_version }}"
+        success_msg: "deployed traefik reports version {{ traefik_version }}"
+
+    - name: Verify | Stat deployment layout
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /opt/traefik/compose.yml
+        - /opt/traefik/traefik_conf/traefik.yml
+        - /opt/traefik/traefik_conf/certificates.yml
+        - /opt/traefik/traefik_certs/acme.json
+        - /opt/traefik/traefik_certs/fiksim_fullchain.pem
+        - /opt/traefik/traefik_certs/fiksim_privkey.pem
+        - /opt/traefik/Makefile
+        - /opt/traefik/fiksim
+        - /opt/traefik/traefikctl.py
+      register: traefik_layout
+
+    - name: Verify | Assert deployment layout exists
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} exists"
+      loop: "{{ traefik_layout.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Verify | Assert acme.json is 0600
+      ansible.builtin.stat:
+        path: /opt/traefik/traefik_certs/acme.json
+      register: traefik_acme_file
+
+    - name: Verify | Assert acme.json permissions
+      ansible.builtin.assert:
+        that:
+          - traefik_acme_file.stat.mode == '0600'
+        fail_msg: "acme.json must be 0600 (traefik refuses the ACME store otherwise)"
+        success_msg: "acme.json is 0600"
+
+    # --- Acceptance: traefik is alive and serving ---
+
+    - name: Verify | Probe traefik /ping on web entrypoint
+      ansible.builtin.uri:
+        url: http://127.0.0.1/ping
+        return_content: true
+      register: traefik_ping
+      retries: 12
+      delay: 5
+      until: traefik_ping.status == 200
+
+    - name: Verify | Assert ping answered
+      ansible.builtin.assert:
+        that:
+          - traefik_ping.status == 200
+        fail_msg: "traefik /ping did not answer 200 on the web entrypoint"
+        success_msg: "traefik /ping is alive"
+
+    - name: Verify | Probe traefik API on dashboard port
+      # /api itself is not a resource in traefik v2/v3 (404); the router
+      # table the docker provider fills lives at /api/http/routers.
+      ansible.builtin.uri:
+        url: http://127.0.0.1:880/api/http/routers
+        return_content: true
+      register: traefik_api
+
+    - name: Verify | Assert docker provider loaded the whoami router
+      ansible.builtin.assert:
+        that:
+          - traefik_api.status == 200
+          - "'whoami' in traefik_api.content"
+        fail_msg: "traefik API did not report the whoami router — docker provider broken"
+        success_msg: "traefik API alive, docker provider router present"
+
+    # --- Acceptance: docker provider routes a real container through :80 ---
+
+    - name: Verify | Fetch whoami response routed through traefik (http)
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: whoami.fiks.im
+        return_content: true
+      register: traefik_route_http
+      retries: 12
+      delay: 5
+      until: traefik_route_http.status == 200
+
+    - name: Verify | Assert docker-provider routing works
+      ansible.builtin.assert:
+        that:
+          - traefik_route_http.status == 200
+          - "'whoami' in traefik_route_http.content or 'Hostname' in traefik_route_http.content"
+        fail_msg: "traefik did not route whoami.fiks.im to the whoami container"
+        success_msg: "traefik routed the whoami container through :80"
+
+    # --- Acceptance: fixed-certificate TLS form on :443 ---
+
+    - name: Verify | Fetch whoami response routed through traefik (https)
+      ansible.builtin.uri:
+        url: https://127.0.0.1/
+        headers:
+          Host: whoami.fiks.im
+        validate_certs: false
+        return_content: true
+      register: traefik_route_https
+      retries: 12
+      delay: 5
+      until: traefik_route_https.status == 200
+
+    - name: Verify | Assert https routing works
+      ansible.builtin.assert:
+        that:
+          - traefik_route_https.status == 200
+        fail_msg: "traefik did not serve whoami.fiks.im over https on :443"
+        success_msg: "traefik routed the whoami container through :443 (tls)"
+
+    - name: Verify | Inspect the served TLS certificate
+      ansible.builtin.shell: |
+        echo | openssl s_client -connect 127.0.0.1:443 -servername whoami.fiks.im 2>/dev/null \
+          | openssl x509 -noout -ext subjectAltName
+      register: served_cert
+      changed_when: false
+
+    - name: Verify | Assert the fiks.im wildcard certificate is served
+      ansible.builtin.assert:
+        that:
+          - "'DNS:*.fiks.im' in served_cert.stdout"
+        fail_msg: "served certificate is not the fiks.im wildcard: {{ served_cert.stdout_lines }}"
+        success_msg: "fiks.im wildcard certificate served on :443"
+
+    - name: Verify | Show routed whoami response
+      ansible.builtin.debug:
+        msg: "{{ traefik_route_https.content }}"
+
+    # --- Acceptance: independent PHP portals on different domains -------
+    # Each portal domain must serve the PHP version of ITS portal (routing
+    # + independence) over http and https; portals are reachable only via
+    # the traefik-public network membership.
+
+    - name: Verify | PHP portal containers are running
+      ansible.builtin.command: docker ps --filter name=acceptance-php
+      register: php_portal_containers
+      changed_when: false
+
+    - name: Verify | Assert all php portals running
+      ansible.builtin.assert:
+        that:
+          - "'acceptance-php81' in php_portal_containers.stdout"
+          - "'acceptance-php83' in php_portal_containers.stdout"
+          - "'acceptance-php85' in php_portal_containers.stdout"
+        fail_msg: "php portal containers not all running"
+        success_msg: "php portal containers php81/php83/php85 running"
+
+    - name: Verify | Inspect traefik-public network membership
+      ansible.builtin.command: docker network inspect traefik-public
+      register: traefik_public_net
+      changed_when: false
+
+    - name: Verify | Assert php portals are attached to traefik-public
+      ansible.builtin.assert:
+        that:
+          - "'acceptance-php81' in traefik_public_net.stdout"
+          - "'acceptance-php83' in traefik_public_net.stdout"
+          - "'acceptance-php85' in traefik_public_net.stdout"
+        fail_msg: "php portals are not members of the traefik-public network"
+        success_msg: "php portals exposed via the traefik-public network"
+
+    - name: Verify | Fetch info.php through traefik per portal (http)
+      ansible.builtin.uri:
+        url: http://127.0.0.1/info.php
+        headers:
+          Host: "{{ item.host }}"
+        return_content: true
+      register: php_portals_http
+      retries: 15
+      delay: 5
+      until: php_portals_http.status == 200
+      loop:
+        - { host: php81.fiks.im, version: "8.1." }
+        - { host: php83.fiks.im, version: "8.3." }
+        - { host: php85.fiks.im, version: "8.5." }
+      loop_control:
+        label: "{{ item.host }}"
+
+    - name: Verify | Assert each portal serves its own PHP version (http)
+      ansible.builtin.assert:
+        that:
+          - item.status == 200
+          - "'PHP_VERSION=' ~ item.item.version in item.content"
+          - "'PHP_SAPI=' in item.content"
+        fail_msg: "{{ item.item.host }} did not serve PHP {{ item.item.version }}: {{ item.content | default('') | truncate(200) }}"
+        success_msg: "{{ item.item.host }} serves PHP {{ item.item.version }} over http"
+      loop: "{{ php_portals_http.results }}"
+      loop_control:
+        label: "{{ item.item.host }}"
+
+    - name: Verify | Fetch info.php through traefik per portal (https)
+      ansible.builtin.uri:
+        url: https://127.0.0.1/info.php
+        headers:
+          Host: "{{ item.host }}"
+        validate_certs: false
+        return_content: true
+      register: php_portals_https
+      retries: 15
+      delay: 5
+      until: php_portals_https.status == 200
+      loop:
+        - { host: php81.fiks.im, version: "8.1." }
+        - { host: php83.fiks.im, version: "8.3." }
+        - { host: php85.fiks.im, version: "8.5." }
+      loop_control:
+        label: "{{ item.host }}"
+
+    - name: Verify | Assert each portal serves its own PHP version (https)
+      ansible.builtin.assert:
+        that:
+          - item.status == 200
+          - "'PHP_VERSION=' ~ item.item.version in item.content"
+        fail_msg: "{{ item.item.host }} did not serve PHP {{ item.item.version }} over https: {{ item.content | default('') | truncate(200) }}"
+        success_msg: "{{ item.item.host }} serves PHP {{ item.item.version }} over https"
+      loop: "{{ php_portals_https.results }}"
+      loop_control:
+        label: "{{ item.item.host }}"
+
+    - name: Verify | Show php portal identities
+      ansible.builtin.debug:
+        msg: "{{ item.item.host }} -> {{ item.content }}"
+      loop: "{{ php_portals_https.results }}"
+      loop_control:
+        label: "{{ item.item.host }}"

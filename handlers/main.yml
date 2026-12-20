@@ -1,10 +1,9 @@
 ---
 # handlers file for sa-traefik
-
-  - name: restart-traefik
-    systemd:
-      name: "traefik"
-      state: restarted
-      daemon_reload: yes
-      enabled: yes
-    become: yes
+- name: Traefik | Restart stack
+  ansible.builtin.command:
+    cmd: docker compose restart traefik
+    chdir: "{{ traefik_install_dir }}"
+  changed_when: true
+  become: true
+  when: docker_test is not defined

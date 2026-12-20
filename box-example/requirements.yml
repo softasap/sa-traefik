@@ -1,0 +1,5 @@
+---
+- src: softasap.sa_docker
+  name: sa-docker
+- src: softasap.sa_traefik
+  name: sa-traefik

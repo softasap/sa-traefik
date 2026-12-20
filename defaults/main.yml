@@ -1,34 +1,50 @@
 ---
-# defaults file for sa-traefik
+# sa_traefik v2/v3 role: deploys a traefik docker-compose stack with
+# dynamic-config directory, ACME and fixed-certificate TLS forms, and
+# optional whoami/dockhand companion services.
 
-role_dir: "{{ role_path }}"
-
-# set it to false once directory syntax directory = "{{ traefik_install_dir }}/conf.d" starts to work
-option_confd_fallback: true
-
+# Deployment layout (mirrors the traefik-apps de-facto structure):
+#   {{ traefik_install_dir }}/compose.yml
+#   {{ traefik_install_dir }}/Makefile, fiksim, traefikctl.py
+#   {{ traefik_install_dir }}/traefik_conf/  (static + dynamic config, watched)
+#   {{ traefik_install_dir }}/traefik_certs/ (acme.json + fixed certificates)
 traefik_install_dir: /opt/traefik
-traefik_version: "1.7.9"
 
-traefik_distribution_url: https://github.com/containous/traefik/releases/download/v{{traefik_version}}/traefik_linux-amd64
-traefik_bin_path: "{{ traefik_install_dir }}/traefik"
+# Docker image tag; v2.x tags (e.g. v2.11.31) work unchanged.
+traefik_version: "v3.6.2"
 
-traefik_acme_email: nobody@test.org
+# Only containers on this network are served (public/private isolation).
+traefik_public_network: traefik-public
 
-option_traefik_swarm_mode: false
-option_traefik_conf_docker: true
-option_traefik_conf_defaultentrypoints: true
-option_traefik_conf_webbackend: true
-option_traefik_conf_webacme: true
+traefik_http_port: 80
+traefik_https_port: 443
+# Host port for the API + dashboard (insecure form, container 8080) —
+# traefikctl.py expects the API here.
+traefik_dashboard_port: 880
 
+# Base domain for companion service routers (whoami.<domain>, docker.<domain>).
+traefik_domain: docker.localhost
 
-traefik_settings:
-  - {
-    name: "logLevel",
-    value: "DEBUG"
-    }
-  - {
-    name: "traefikLogsFile",
-    value: "/var/log/traefik.log"
-    }
+# TLS form 1 — Let's Encrypt ACME resolver (httpChallenge on web entrypoint).
+# Router labels gain tls.certresolver only when enabled.
+traefik_use_letsencrypt: false
+traefik_acme_email: "admin@{{ traefik_domain }}"
+traefik_acme_staging: false
 
-traefik_extra_settings: []
+# TLS form 2 — fixed certificates. Paths are CONTAINER-side (traefik_certs/
+# is mounted to /etc/traefik/certs). Empty = no certificates.yml rendered.
+traefik_default_cert_fullchain: ""
+traefik_default_cert_key: ""
+traefik_extra_certificates: []
+#  - { cert: /etc/traefik/certs/fullchain.pem, key: /etc/traefik/certs/privkey.pem }
+
+# Companion services of the de-facto stack.
+traefik_deploy_whoami: true
+traefik_whoami_version: "v1.8.0"
+traefik_deploy_dockhand: true
+traefik_dockhand_version: "latest"
+
+# Observability (de-facto stack shape).
+traefik_log_level: INFO
+traefik_enable_access_log: true
+traefik_enable_metrics: true

@@ -1,3 +1,4 @@
 ---
 # tasks file for sa-traefik
-  - include: tasks_traefik.yml
+- name: Traefik | Include traefik tasks
+  ansible.builtin.include_tasks: tasks_traefik.yml

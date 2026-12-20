@@ -1,0 +1,65 @@
+---
+# Verify playbook for the docker scenario: INSTALL-ONLY.
+# Containers run with docker_test defined → the role skips network creation
+# and `docker compose up` (no docker daemon inside the test container), so
+# nothing is running. What this covers: the full deployment layout renders
+# — compose stack, static config, operator tooling, ACME store — catching
+# template and layout breakage fast in CI. Live acceptance (routing, TLS,
+# served certificate) runs in the libvirt default scenario
+# (molecule/default/verify.yml).
+- name: Verify role under test (docker, install-only)
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Stat deployment layout
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /opt/traefik/compose.yml
+        - /opt/traefik/traefik_conf/traefik.yml
+        - /opt/traefik/traefik_certs/acme.json
+        - /opt/traefik/Makefile
+        - /opt/traefik/fiksim
+        - /opt/traefik/traefikctl.py
+      register: traefik_layout
+
+    - name: Verify | Assert deployment layout exists
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} exists"
+      loop: "{{ traefik_layout.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Verify | Assert acme.json is 0600
+      ansible.builtin.stat:
+        path: /opt/traefik/traefik_certs/acme.json
+      register: traefik_acme_file
+
+    - name: Verify | Assert acme.json permissions
+      ansible.builtin.assert:
+        that:
+          - traefik_acme_file.stat.mode == '0600'
+        fail_msg: "acme.json must be 0600 (traefik refuses the ACME store otherwise)"
+        success_msg: "acme.json is 0600"
+
+    - name: Verify | Assert compose renders the pinned traefik image
+      # "image: traefik:" contains colon+space — must stay a quoted scalar,
+      # a plain one breaks YAML parsing (molecule/ is excluded from lint)
+      ansible.builtin.command: 'grep -c "image: traefik:" /opt/traefik/compose.yml'
+      register: compose_image
+      changed_when: false
+
+    - name: Verify | Assert traefik service present in compose
+      ansible.builtin.assert:
+        that:
+          - compose_image.stdout | int >= 1
+        fail_msg: "compose.yml does not reference the traefik image"
+        success_msg: "compose.yml references the traefik image"
