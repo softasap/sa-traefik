@@ -27,3 +27,4 @@ roles/**/.ansible-lint
 .commandcode/
 .cache
 .ansible/
+.python-version
